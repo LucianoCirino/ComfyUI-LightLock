@@ -6,12 +6,6 @@ AI refiners and edit-model upscalers (H3 Image especially) add great fine detail
 
 ![pink light](examples/pink.jpg)
 
-![pink light, wide](examples/pink_wide.jpg)
-
-![night](examples/night.jpg)
-
-![pale skin](examples/pale.jpg)
-
 
 Each row is one render. Light Lock is only a post step on it. The refine's hair and skin detail stays as it is; only the broad light and colour change.
 
