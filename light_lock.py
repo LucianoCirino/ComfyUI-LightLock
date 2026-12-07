@@ -1,13 +1,15 @@
 """Light Lock: keep a refiner's fine detail, take the broad light and colour back from the original.
 
-edge-aware (default):  out = R - GF(R | R) + GF(A | R)
-classic:               out = R - blur(R) + blur(A)
+    out = R - blur(R) + blur(A)
 
-R = refined image, A = original resized to R and aligned to it (affine), GF(x | R) = guided filter
-of x with R's luminance as the guide (He et al. 2010), radius 2*sigma. The guided filter
-follows R's edges, so the original's light doesn't bleed across edges that moved a little in
-the refine (the haze/glow the classic version gets around hair against a bright window).
-sigma is given per 2048 px of the result's short edge, so a setting acts the same at any size.
+R = refined image, A = the original resized to R and lined up with it, blur = gaussian with
+sigma given per 2048 px of R's short edge (so a setting acts the same at any size).
+
+The alignment matters: refines move things by a few pixels (sometimes a lot more around hair and
+faces). If the original's light is blurred from the wrong place it bleeds over edges and shows
+as haze or glow. A is therefore warped onto R with an affine fit plus a smooth dense flow, both
+estimated on small structure-only copies, before it is blurred. R itself is never warped or
+filtered, so all of its detail stays.
 """
 import math
 import torch
@@ -36,73 +38,72 @@ def gaussian_blur(img, sigma):
     return F.conv2d(F.pad(img, (0, 0, r, r), mode="reflect"), ky, groups=c)
 
 
-def _box(x, r):
-    """Mean over a (2r+1)^2 window, edges averaged over the part inside the picture."""
-    k = 2 * r + 1
-    return F.avg_pool2d(x, k, stride=1, padding=r, count_include_pad=False) if r > 0 else x
-
-
-def guided_filter(guide, src, r, eps):
-    """guide: (B, 1, H, W), src: (B, C, H, W). He et al. guided filter."""
-    r = int(min(r, (min(guide.shape[2:]) - 1) // 2))
-    mI = _box(guide, r)
-    vI = _box(guide * guide, r) - mI * mI
-    mp = _box(src, r)
-    cov = _box(guide * src, r) - mI * mp
-    a = cov / (vI + eps)
-    b = mp - a * mI
-    return _box(a, r) * guide + _box(b, r)
-
-
 def _luma(x):
-    return (0.299 * x[:, 0:1] + 0.587 * x[:, 1:2] + 0.114 * x[:, 2:3])
+    return 0.299 * x[:, 0:1] + 0.587 * x[:, 1:2] + 0.114 * x[:, 2:3]
 
 
-def align_affine(original, result):
-    """Warp original (already result-sized) onto result with an ECC affine fit on small grey
-    copies. Needs opencv; returns the input unchanged if it isn't there or the fit fails."""
+def _align_one(org, res):
+    """org, res: (1, 3, H, W), same size. Returns org warped onto res, or None if opencv is missing."""
     try:
         import cv2
         import numpy as np
     except Exception:
-        return original, False
-    H, W = result.shape[2:]
+        return None
+    H, W = res.shape[2:]
     s = min(1.0, 1024.0 / max(H, W))
-    small = lambda t: F.interpolate(_luma(t[:1]), scale_factor=s, mode="area")[0, 0].float().cpu().numpy()
-    a, b = small(original), small(result)
-    warp = np.eye(2, 3, dtype=np.float32)
+    small = lambda t: F.interpolate(_luma(t), scale_factor=s, mode="area", recompute_scale_factor=True)[0, 0].float().cpu().numpy()
+    a, b = small(org), small(res)
+    h, w = b.shape
+    # 1) affine (ECC), original -> refine
+    A = np.eye(2, 3, dtype=np.float32)
     try:
-        _, warp = cv2.findTransformECC(b, a, warp, cv2.MOTION_AFFINE,
-                                       (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-6), None, 5)
+        _, A = cv2.findTransformECC(b, a, A, cv2.MOTION_AFFINE,
+                                    (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-6), None, 5)
     except cv2.error:
-        return original, False
-    warp[:, 2] /= s
-    # pixel-space map result(x) -> original(warp @ [x, 1]), as a grid_sample grid
-    ys, xs = torch.meshgrid(torch.arange(H, device=original.device, dtype=torch.float32),
-                            torch.arange(W, device=original.device, dtype=torch.float32), indexing="ij")
-    w = torch.from_numpy(warp).to(original.device)
-    sx = w[0, 0] * xs + w[0, 1] * ys + w[0, 2]
-    sy = w[1, 0] * xs + w[1, 1] * ys + w[1, 2]
-    grid = torch.stack([sx / (W - 1) * 2 - 1, sy / (H - 1) * 2 - 1], -1)[None].expand(original.shape[0], -1, -1, -1)
-    out = F.grid_sample(original.float(), grid.to(original.dtype) if original.dtype != torch.float32 else grid,
-                        mode="bilinear", padding_mode="reflection", align_corners=True)
-    return out.to(original.dtype), True
+        A = np.eye(2, 3, dtype=np.float32)
+    a2 = cv2.warpAffine(a, A, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REFLECT)
+    # 2) smooth dense flow on structure-only copies (each divided by its own local contrast, so a
+    #    change of light between the two pictures doesn't confuse it)
+    def prep(g):
+        g = g - cv2.GaussianBlur(g, (0, 0), 8)
+        g = g / (np.sqrt(cv2.GaussianBlur(g * g, (0, 0), 8)) + 0.02)
+        return np.clip(g * 48 + 128, 0, 255).astype(np.uint8)
+    fl = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(prep(b), prep(a2), None)
+    fl = cv2.GaussianBlur(fl, (0, 0), 4)            # move shapes, not texture
+    # 3) one full-size sampling grid: refine pixel x -> original pixel A @ (x + flow(x))
+    dev = org.device
+    flt = torch.from_numpy(fl).to(dev).permute(2, 0, 1)[None]
+    flt = F.interpolate(flt, size=(H, W), mode="bilinear", align_corners=False) / s
+    ys, xs = torch.meshgrid(torch.arange(H, device=dev, dtype=torch.float32),
+                            torch.arange(W, device=dev, dtype=torch.float32), indexing="ij")
+    px, py = xs + flt[0, 0], ys + flt[0, 1]
+    At = torch.from_numpy(A.copy()).to(dev); At[:, 2] /= s
+    sx = At[0, 0] * px + At[0, 1] * py + At[0, 2]
+    sy = At[1, 0] * px + At[1, 1] * py + At[1, 2]
+    grid = torch.stack([sx / (W - 1) * 2 - 1, sy / (H - 1) * 2 - 1], -1)[None]
+    return F.grid_sample(org.float(), grid, mode="bilinear", padding_mode="reflection", align_corners=True).to(org.dtype)
 
 
-def light_lock(result, original, sigma_at_2048=12.0, strength=1.0, mode="edge-aware", align=True, eps=1e-3):
+def align(original, result):
+    """Warp each original (already result-sized) onto its result. Unchanged if opencv is missing."""
+    outs = []
+    for i in range(result.shape[0]):
+        o = _align_one(original[i:i + 1], result[i:i + 1])
+        if o is None:
+            print("[Light Lock] opencv not found, skipping align (pip install opencv-python-headless)")
+            return original
+        outs.append(o)
+    return torch.cat(outs, 0)
+
+
+def light_lock(result, original, sigma_at_2048=12.0, strength=1.0, do_align=True):
     """result, original: (B, 3, H, W) in 0..1. original may be any size; batch 1 is reused."""
     h, w = result.shape[2], result.shape[3]
     if original.shape[0] == 1 and result.shape[0] > 1:
         original = original.expand(result.shape[0], -1, -1, -1)
     if original.shape[2:] != result.shape[2:]:
         original = F.interpolate(original, size=(h, w), mode="bicubic", align_corners=False, antialias=True).clamp(0, 1)
-    if align:
-        original, _ = align_affine(original, result)
+    if do_align:
+        original = align(original, result)
     sigma = sigma_at_2048 * min(h, w) / 2048.0
-    if mode == "classic":
-        low_res, low_org = gaussian_blur(result, sigma), gaussian_blur(original, sigma)
-    else:
-        g = _luma(result)
-        r = max(1, int(round(2 * sigma)))
-        low_res, low_org = guided_filter(g, result, r, eps), guided_filter(g, original, r, eps)
-    return (result + strength * (low_org - low_res)).clamp(0.0, 1.0)
+    return (result + strength * (gaussian_blur(original, sigma) - gaussian_blur(result, sigma))).clamp(0.0, 1.0)
