@@ -14,22 +14,27 @@ class LightLock:
     def INPUT_TYPES(cls):
         return {"required": {
             "image": ("IMAGE", {"tooltip": "The refined / upscaled result."}),
-            "original": ("IMAGE", {"tooltip": "The picture you started from. Any size, it is resized to match."}),
+            "original": ("IMAGE", {"tooltip": "The picture you started from. Any size, it is resized and lined up to match."}),
             "sigma_at_2048": ("FLOAT", {"default": 12.0, "min": 0.5, "max": 200.0, "step": 0.5,
-                              "tooltip": "Blur size in px per 2048 px of short edge. Smaller = lock only the broadest light; larger = lock more (also locks bigger shapes). 12 is a good start, 30 is strong."}),
+                              "tooltip": "Size of the 'light' layer, in px per 2048 px of short edge. Smaller = only the broadest light is locked; larger = more is locked (bigger shapes start coming from the original). 12 is a good start."}),
             "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
                          "tooltip": "1 = full lock, 0 = image unchanged."}),
+            "mode": (["edge-aware", "classic"], {"default": "edge-aware",
+                     "tooltip": "edge-aware: the light layer follows the refine's edges, no haze around hair or bright windows. classic: plain gaussian blur swap."}),
+            "align": ("BOOLEAN", {"default": True,
+                      "tooltip": "Line the original up with the refine first (affine). Refines often shift or scale the picture a little; without this the light lands slightly off. Needs opencv (most ComfyUI installs have it)."}),
         }}
     RETURN_TYPES = ("IMAGE",)
     FUNCTION = "run"
     CATEGORY = "image/postprocessing"
-    DESCRIPTION = "out = image - blur(image) + blur(original). Keeps the refiner's detail, puts the original's light, colour and tone back."
+    DESCRIPTION = "Keeps the refine's fine detail, puts the original's light, colour and tone back."
 
-    def run(self, image, original, sigma_at_2048, strength):
+    def run(self, image, original, sigma_at_2048, strength, mode, align):
         dev = _device()
         res = image.to(dev).permute(0, 3, 1, 2).float()
         org = original.to(dev).permute(0, 3, 1, 2).float()
-        out = light_lock(res[:, :3], org[:, :3], sigma_at_2048, strength)
+        with torch.no_grad():
+            out = light_lock(res[:, :3], org[:, :3], sigma_at_2048, strength, mode, align)
         if res.shape[1] > 3:
             out = torch.cat([out, res[:, 3:]], 1)
         return (out.permute(0, 2, 3, 1).cpu(),)

@@ -1,55 +1,59 @@
 # Light Lock
 
-A tiny ComfyUI node for refines and upscales. The whole thing is a few lines in `light_lock.py` if you want to take it further.
+A small ComfyUI node for refines and upscales.
 
-AI refiners and edit-model upscalers, H3 Image especially, add great fine detail but tend to drift the overall picture: the exposure moves, skin tone warms up, eye colour darkens, shadows get heavier. Light Lock keeps the **fine detail from the refine** and takes the **broad light and colour back from your original**.
+AI refiners and edit-model upscalers (H3 Image especially) add great fine detail, but they also drift the picture's overall look: skin goes redder and darker, a white sky turns grey, the mood light changes. Light Lock keeps the **fine detail from the refine** and puts the **broad light and colour of your original** back.
 
-![face](examples/face.jpg)
+![pink light](examples/pink.jpg)
 
-![eyes](examples/eyes.jpg)
+![pool](examples/pool.jpg)
 
-Same render both times, Light Lock is only a post step on it. Look at the eye colour, the brightness of the window light and the skin tone. (Small shape changes between the original and the refine come from the refiner itself; Light Lock doesn't move anything.)
+Each row is one render. Light Lock is only a post step on it.
 
 ## What it does
 
-Every picture can be split into two layers:
+Split a picture into two layers:
 
-- **light**: a heavily blurred copy. Overall brightness, colour, tone, soft shading.
-- **detail**: the picture minus its blurred copy. Edges, pores, hair, texture, sharpness.
+- **light**: a very smooth version of the picture: brightness, colour, tone, soft shading.
+- **detail**: the picture minus its light layer: edges, pores, hair, texture.
 
-Light Lock swaps the light layer:
+Light Lock keeps the refine's detail layer and swaps in the original's light layer:
 
 ```
-out = refine - blur(refine) + blur(original)
-      \______ detail ______/   \___ light ___/
+out = refine - light(refine) + light(original)
+      \_____ detail _______/   \__ original light __/
 ```
 
 ![layers](examples/layers.jpg)
 
-The original is resized to the refine's size first, so you can feed it the small input you started from. It needs the two pictures to be lined up, which a refine or upscale of the same picture is. It's not meant for edits that move things around.
+Two things make it work on real refines:
+
+1. **Align.** Refines often shift or scale the picture by a few pixels. The original is resized to the refine and then lined up with an affine fit (opencv ECC), so its light lands in the right place.
+2. **Edge-aware light layer.** A plain gaussian blur makes the original's light bleed across any edge that moved even a little, which shows up as haze or glow around hair against a bright window. The default mode builds the light layer with a guided filter (He et al. 2010) that follows the refine's own edges, so there's no bleed.
+
+![edges](examples/edges.jpg)
 
 ## Settings
 
 | setting | default | what it does |
 |---|---|---|
-| `sigma_at_2048` | 12 | Blur size, in pixels per 2048 px of short edge, so it acts the same at 4 MP or 32 MP. Smaller locks only the broadest light. Bigger locks more, but bigger shapes also start coming from the original (softer). 12 is a good start, 30 is strong. |
-| `strength` | 1.0 | 1 = full lock, 0 = untouched, anything in between blends. |
+| `sigma_at_2048` | 12 | Size of the light layer, in px per 2048 px of short edge, so it acts the same at 4 MP or 32 MP. Smaller locks only the broadest light; larger locks more (bigger shapes start coming from the original). |
+| `strength` | 1.0 | 1 = full lock, 0 = untouched, anything between blends. |
+| `mode` | edge-aware | `edge-aware` (guided filter) or `classic` (plain gaussian swap). |
+| `align` | on | Line the original up with the refine first. |
 
 ## Install
 
 ```
 cd ComfyUI/custom_nodes
-git clone <this repo>
+git clone https://github.com/LucianoCirino/ComfyUI-LightLock
 ```
 
-Restart ComfyUI. The node is **Light Lock** under `image/postprocessing`. No extra dependencies.
+Restart ComfyUI. The node is **Light Lock** under `image/postprocessing`. Wiring: `image` = your refined / upscaled result, `original` = the picture you started from (any size), output to Save Image. Needs opencv for `align` (most ComfyUI installs already have it, otherwise `pip install opencv-python-headless`). A 32 MP image takes about 2 s on a GPU.
 
-Wiring: `image` = your refined / upscaled result, `original` = the picture you started from (any size), output goes to Save Image.
+## When not to use it
 
-## Notes
+- It makes the result match your original's light, so it can't be better than that. If the original is flat, hazy or blown out and the refine actually fixed that, use a lower `strength` or skip it.
+- It needs the refine to be the same picture. It's not meant for edits that move or change things.
 
-- Made for H3 Image refines (Alex240z's edit-mode upscale), works on any refine or upscale where the result lines up with the original.
-- If the refine fixed a real lighting problem you want to keep, use a lower `strength`.
-- If the original is very low resolution, keep `sigma_at_2048` at 12 or above, or you'll lock in its blockiness.
-
-MIT licensed.
+Made for H3 Image refines (Alex240z's edit-mode upscale), works on any refine or upscale that lines up with its input. MIT licensed.
