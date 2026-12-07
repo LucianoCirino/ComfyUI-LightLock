@@ -1,6 +1,6 @@
 # Light Lock
 
-A tiny ComfyUI node (plus a no-ComfyUI script) for refines and upscales.
+A tiny ComfyUI node for refines and upscales. The whole thing is a few lines in `light_lock.py` if you want to take it further.
 
 AI refiners and edit-model upscalers, H3 Image especially, add great fine detail but tend to drift the overall picture: the exposure moves, skin tone warms up, eye colour darkens, shadows get heavier. Light Lock keeps the **fine detail from the refine** and takes the **broad light and colour back from your original**.
 
@@ -45,13 +45,6 @@ git clone <this repo>
 Restart ComfyUI. The node is **Light Lock** under `image/postprocessing`. No extra dependencies.
 
 Wiring: `image` = your refined / upscaled result, `original` = the picture you started from (any size), output goes to Save Image.
-
-## Without ComfyUI
-
-```
-pip install numpy pillow
-python tools/light_lock_cli.py refine.png original.png out.png 12 1.0
-```
 
 ## Notes
 
