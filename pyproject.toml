@@ -1,0 +1,8 @@
+[project]
+name = "comfyui-lightlock"
+description = "Light Lock: keep a refiner's fine detail, take the original's light and colour back."
+version = "1.0.0"
+license = { text = "MIT" }
+
+[tool.comfy]
+DisplayName = "Light Lock"
