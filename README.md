@@ -8,7 +8,6 @@ AI refiners and edit-model upscalers (H3 Image especially) add great fine detail
 
 ![pink light, wide](examples/pink_wide.jpg)
 
-![floral](examples/floral.jpg)
 
 Each row is one render. Light Lock is only a post step on it. The refine's hair and skin detail stays as it is; only the broad light and colour change.
 
@@ -34,7 +33,7 @@ So before the swap, the original is resized to the refine and lined up with it i
 
 ![align](examples/align.jpg)
 
-With align off, the gold trim gets a pale halo and the finger gets a ghost edge. With align on, both are clean.
+With align off, the gold trim gets a pale halo. With align on, it's clean.
 
 ## Settings
 
