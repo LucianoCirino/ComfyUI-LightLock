@@ -6,9 +6,9 @@ AI refiners and edit-model upscalers (H3 Image especially) add great fine detail
 
 ![pink light](examples/pink.jpg)
 
-![pool](examples/pool.jpg)
+![pink light, wide](examples/pink_wide.jpg)
 
-![pool hair](examples/pool_hair.jpg)
+![floral](examples/floral.jpg)
 
 Each row is one render. Light Lock is only a post step on it. The refine's hair and skin detail stays as it is; only the broad light and colour change.
 
@@ -33,6 +33,8 @@ The light layer is a plain gaussian blur. The one thing that makes it work on re
 So before the swap, the original is resized to the refine and lined up with it in two steps: an affine fit (opencv ECC) for the overall shift and scale, then a smooth optical flow (opencv DIS) for the small local warps. Both are measured on small copies and only the original is moved, so the refine's pixels are never resampled.
 
 ![align](examples/align.jpg)
+
+With align off, the gold trim gets a pale halo and the finger gets a ghost edge. With align on, both are clean.
 
 ## Settings
 
